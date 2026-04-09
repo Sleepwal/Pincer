@@ -1,3 +1,30 @@
+//! Pincer 截图工具主应用模块。
+//!
+//! 实现应用状态机、视图切换、截图流程控制和 UI 渲染。
+//! 本模块是整个应用的核心，协调截图、选区、编辑、保存等子模块。
+//!
+//! # 应用状态机
+//!
+//! ```text
+//!   ┌───────┐  start_capture  ┌───────────┐
+//!   │ 空闲  │────────────────>│ 选区中    │
+//!   └───┬───┘                 └─────┬─────┘
+//!       ^                           │ confirm(确认)
+//!       │ cancel(取消)              v
+//!       │                     ┌──────────┐
+//!       │<────────────────────│ 编辑中   │
+//!       │    cancel(取消)     └──────────┘
+//! ```
+//!
+//! # 截图流程
+//!
+//! 1. 用户触发截图（按钮/快捷键/托盘菜单）
+//! 2. 设置 `PendingAction`，在下一帧 `update()` 中执行
+//! 3. 最小化窗口 → 等待 100ms → 截取屏幕 → 恢复窗口
+//! 4. 进入选区模式（区域截图）或直接进入编辑模式（全屏截图）
+//! 5. 选区确认后从全屏截图数据中裁剪目标区域
+//! 6. 在编辑模式中提供标注工具，最终保存或复制
+
 use crate::capture::ScreenCapture;
 use crate::editor::{DrawTool, EditorState};
 use crate::save::{ExportFormat, ImageExporter};
@@ -8,38 +35,81 @@ use egui::{Color32, FontData, FontDefinitions, FontFamily};
 use image::RgbaImage;
 use std::sync::Arc;
 
+/// 应用主状态，控制当前显示的视图。
+///
+/// 状态转换由用户操作驱动：
+/// - `Idle` → `Selecting`：用户点击区域截图
+/// - `Idle` → `Editing`：用户点击全屏截图
+/// - `Selecting` → `Editing`：用户确认选区（双击/Enter）
+/// - `Editing` → `Idle`：用户取消或保存完成
+/// - 任意 → `Idle`：用户按 Esc 取消
 #[derive(Clone, Debug, PartialEq)]
 pub enum AppState {
+    /// 空闲状态，显示主界面。
     Idle,
+    /// 选区状态，全屏覆盖窗口显示截图，等待用户选择区域。
     Selecting,
+    /// 编辑状态，显示截图预览和标注工具。
     Editing,
 }
 
+/// 延迟执行的动作。
+///
+/// 由于截图操作需要访问 `egui::Context`（在闭包中不可用），
+/// 使用此枚举将操作延迟到 `update()` 主循环中执行。
 #[derive(Clone, Debug, PartialEq)]
 pub enum PendingAction {
+    /// 无待执行动作。
     None,
+    /// 开始区域截图。
     StartCapture,
+    /// 开始全屏截图。
     CaptureFullScreen,
 }
 
+/// Pincer 应用主结构体。
+///
+/// 持有所有应用状态，实现 `eframe::App` trait 驱动 UI 更新循环。
+/// 包含截图数据、选区状态、编辑器状态、纹理缓存和系统托盘管理器。
 pub struct PincerApp {
+    /// 当前应用状态。
     state: AppState,
+    /// 待执行的延迟动作。
     pending_action: PendingAction,
+    /// 矩形选区交互状态。
     selector: RectSelector,
+    /// 编辑器状态（工具、图层、撤销栈）。
     editor_state: EditorState,
+    /// 当前编辑中的截图（裁剪后的区域或全屏截图）。
     screenshot: Option<Arc<RgbaImage>>,
+    /// 全屏截图数据（用于选区裁剪的源数据）。
     full_screenshot: Option<Arc<RgbaImage>>,
+    /// 编辑器截图纹理句柄（持有 GPU 资源，防止提前释放）。
     screenshot_texture: Option<egui::TextureHandle>,
+    /// 选区覆盖层纹理句柄。
     overlay_texture: Option<egui::TextureHandle>,
+    /// 编辑器显示缩放比例（自适应计算，不超过 1.0）。
     scale: f32,
+    /// 状态栏提示消息。
     status_message: String,
+    /// 当前导出格式。
     export_format: ExportFormat,
+    /// JPEG 压缩质量（1-100）。
     jpeg_quality: u8,
+    /// 缓存的 egui Context 引用（供托盘等异步操作使用）。
     ctx: Option<egui::Context>,
+    /// 系统托盘管理器。
     tray_manager: Option<TrayManager>,
 }
 
 impl PincerApp {
+    /// 创建应用实例。
+    ///
+    /// 初始化中文字体、系统托盘，设置默认状态。
+    ///
+    /// # 参数
+    ///
+    /// * `cc` - eframe 创建上下文，用于访问 egui Context
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         Self::setup_custom_fonts(&cc.egui_ctx);
 
@@ -72,6 +142,10 @@ impl PincerApp {
         }
     }
 
+    /// 配置中文字体，解决默认字体不支持中文的问题。
+    ///
+    /// 从 Windows 系统字体目录加载微软雅黑（首选）、黑体或宋体，
+    /// 将其设为 Proportional 和 Monospace 字体族的首选字体。
     fn setup_custom_fonts(ctx: &egui::Context) {
         let mut fonts = FontDefinitions::default();
 
@@ -80,6 +154,7 @@ impl PincerApp {
                 "msyh".to_owned(),
                 FontData::from_owned(font_data).into(),
             );
+            // 插入到字体族首位，优先使用中文字体
             fonts.families
                 .entry(FontFamily::Proportional)
                 .or_default()
@@ -95,6 +170,13 @@ impl PincerApp {
         ctx.set_fonts(fonts);
     }
 
+    /// 从 Windows 系统目录加载中文字体文件。
+    ///
+    /// 按优先级尝试加载：微软雅黑 → 黑体 → 宋体。
+    ///
+    /// # 返回值
+    ///
+    /// 成功返回字体文件的二进制数据，失败返回 `None`。
     fn load_system_font() -> Option<Vec<u8>> {
         let windir = std::env::var("WINDIR").ok()?;
         let font_paths = [
@@ -112,6 +194,9 @@ impl PincerApp {
         None
     }
 
+    /// 将 `RgbaImage` 转换为 egui 的 `ColorImage`。
+    ///
+    /// 强制 Alpha=255 修复 Windows DXGI 截图 Alpha=0 导致全黑的问题。
     fn rgba_image_to_colorimage(img: &RgbaImage) -> egui::ColorImage {
         let (w, h) = img.dimensions();
         let pixels = img.as_raw();
@@ -130,10 +215,18 @@ impl PincerApp {
         }
     }
 
+    /// 开始区域截图流程。
+    ///
+    /// 1. 最小化窗口（避免截取自身）
+    /// 2. 等待 100ms 让窗口消失
+    /// 3. 截取主显示器
+    /// 4. 恢复窗口
+    /// 5. 进入选区模式
     fn start_capture(&mut self, ctx: &egui::Context) {
         self.status_message = "正在截图...".to_string();
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
 
+        // 等待窗口最小化完成，避免截到自身
         std::thread::sleep(std::time::Duration::from_millis(100));
 
         let result = ScreenCapture::capture_primary();
@@ -157,6 +250,10 @@ impl PincerApp {
         }
     }
 
+    /// 开始全屏截图流程。
+    ///
+    /// 与 `start_capture` 类似，但截图后直接进入编辑模式，
+    /// 不需要选区步骤。
     fn capture_full_screen(&mut self, ctx: &egui::Context) {
         self.status_message = "正在全屏截图...".to_string();
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
@@ -183,8 +280,13 @@ impl PincerApp {
         }
     }
 
+    /// 确认选区，从全屏截图数据中裁剪目标区域。
+    ///
+    /// 直接在内存中裁剪（而非重新调用截图 API），避免截到编辑界面。
+    /// 裁剪坐标自动限制在截图边界内。
     fn confirm_selection(&mut self) {
         if let (Some(sel), Some(full_img)) = (&self.selector.selection, &self.full_screenshot) {
+            // 将选区坐标限制在截图边界内
             let x = sel.x.max(0) as u32;
             let y = sel.y.max(0) as u32;
             let w = sel.width.min(full_img.width().saturating_sub(x));
@@ -207,6 +309,10 @@ impl PincerApp {
         }
     }
 
+    /// 保存截图到文件。
+    ///
+    /// 合成截图底图和所有编辑图层，弹出原生保存对话框，
+    /// 按用户选择的格式和路径保存。
     fn save_screenshot(&mut self) {
         if let Some(screenshot) = &self.screenshot {
             let final_image = EditorPanel::render_to_image(screenshot, &self.editor_state.layers);
@@ -224,6 +330,9 @@ impl PincerApp {
         }
     }
 
+    /// 将截图复制到系统剪贴板。
+    ///
+    /// 合成最终图像后调用 `ImageExporter::copy_to_clipboard`。
     fn copy_to_clipboard(&mut self) {
         if let Some(screenshot) = &self.screenshot {
             let final_image = EditorPanel::render_to_image(screenshot, &self.editor_state.layers);
@@ -238,6 +347,7 @@ impl PincerApp {
         }
     }
 
+    /// 取消当前操作，重置所有状态回到空闲界面。
     fn cancel(&mut self) {
         self.state = AppState::Idle;
         self.screenshot = None;
@@ -251,9 +361,18 @@ impl PincerApp {
 }
 
 impl eframe::App for PincerApp {
+    /// 主更新循环，每帧调用一次。
+    ///
+    /// 处理顺序：
+    /// 1. 缓存 egui Context
+    /// 2. 处理窗口关闭请求（最小化到托盘而非关闭）
+    /// 3. 轮询托盘事件
+    /// 4. 执行延迟动作（截图操作）
+    /// 5. 根据当前状态渲染对应视图
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.ctx = Some(ctx.clone());
 
+        // 处理窗口关闭请求：最小化到托盘而非退出
         let close_requested = ctx.input(|i| i.viewport().close_requested());
         if close_requested {
             if self.tray_manager.is_some() && !self.tray_manager.as_ref().unwrap().should_exit() {
@@ -264,6 +383,7 @@ impl eframe::App for PincerApp {
             }
         }
 
+        // 轮询系统托盘事件
         if let Some(tray_manager) = &mut self.tray_manager {
             let actions = tray_manager.poll_events();
             for action in actions {
@@ -291,6 +411,7 @@ impl eframe::App for PincerApp {
             }
         }
 
+        // 执行延迟动作（截图操作需要 egui Context）
         let action = self.pending_action.clone();
         if action != PendingAction::None {
             self.pending_action = PendingAction::None;
@@ -301,6 +422,7 @@ impl eframe::App for PincerApp {
             }
         }
 
+        // 根据当前状态渲染对应视图
         match self.state {
             AppState::Idle => {
                 self.show_idle_view(ctx);
@@ -316,6 +438,10 @@ impl eframe::App for PincerApp {
 }
 
 impl PincerApp {
+    /// 渲染空闲视图（主界面）。
+    ///
+    /// 居中显示应用标题、快捷键提示和两个操作按钮。
+    /// 同时监听全局快捷键（Ctrl+Shift+A/F）。
     fn show_idle_view(&mut self, ctx: &egui::Context) {
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.vertical_centered(|ui| {
@@ -350,12 +476,18 @@ impl PincerApp {
         self.handle_global_shortcuts(ctx);
     }
 
+    /// 渲染选区视图（全屏覆盖窗口）。
+    ///
+    /// 全屏显示桌面截图，用户拖拽选择矩形区域。
+    /// 未选中区域覆盖半透明黑色遮罩，选中区域显示原始图像。
+    /// 双击或 Enter 确认选区，Esc 取消。
     fn show_selection_view(&mut self, ctx: &egui::Context) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
 
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(Color32::BLACK))
             .show(ctx, |ui| {
+                // 首次显示时创建覆盖层纹理
                 if self.overlay_texture.is_none() {
                     if let Some(full_img) = &self.full_screenshot {
                         let color_image = Self::rgba_image_to_colorimage(full_img);
@@ -370,6 +502,7 @@ impl PincerApp {
 
                 let screen_rect = ui.max_rect();
 
+                // 渲染桌面截图作为背景
                 if let Some(tex) = &self.overlay_texture {
                     ui.painter().image(
                         tex.id(),
@@ -379,9 +512,11 @@ impl PincerApp {
                     );
                 }
 
+                // 分配拖拽交互区域
                 let (response, painter) =
                     ui.allocate_painter(ui.available_size(), egui::Sense::click_and_drag());
 
+                // 处理拖拽开始
                 if response.drag_started() {
                     self.selector.selecting = true;
                     self.selector.start_pos = response.interact_pointer_pos();
@@ -390,10 +525,12 @@ impl PincerApp {
                     self.selector.confirmed = false;
                 }
 
+                // 处理拖拽中（实时更新鼠标位置）
                 if response.dragged() {
                     self.selector.current_pos = response.interact_pointer_pos();
                 }
 
+                // 处理拖拽结束（生成选区）
                 if response.drag_stopped() {
                     if let (Some(start), Some(end)) =
                         (self.selector.start_pos, self.selector.current_pos)
@@ -406,14 +543,17 @@ impl PincerApp {
                     self.selector.selecting = false;
                 }
 
+                // 双击确认选区
                 if let Some(_sel) = &self.selector.selection {
                     if response.double_clicked() {
                         self.selector.confirmed = true;
                     }
                 }
 
+                // 绘制半透明遮罩和选区边框
                 self.draw_selection_overlay(&painter, ui.max_rect());
 
+                // 左上角操作提示
                 ui.painter().text(
                     egui::pos2(10.0, 10.0),
                     egui::Align2::LEFT_TOP,
@@ -423,16 +563,19 @@ impl PincerApp {
                 );
             });
 
+        // 选区确认后退出全屏并裁剪
         if self.selector.confirmed {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
             self.confirm_selection();
         }
 
+        // Esc 取消选区
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
             self.cancel();
         }
 
+        // Enter 确认选区
         if ctx.input(|i| i.key_pressed(egui::Key::Enter)) {
             if self.selector.selection.is_some() {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
@@ -440,12 +583,18 @@ impl PincerApp {
             }
         }
 
+        // 持续重绘以响应鼠标移动
         ctx.request_repaint();
     }
 
+    /// 绘制选区覆盖层（半透明遮罩 + 选区边框 + 尺寸提示）。
+    ///
+    /// 在选区外的区域覆盖半透明黑色，选区内保持原始图像，
+    /// 选区边框使用蓝色高亮，左上角显示选区尺寸。
     fn draw_selection_overlay(&self, painter: &egui::Painter, screen_rect: egui::Rect) {
         let overlay_color = Color32::from_rgba_unmultiplied(0, 0, 0, 100);
 
+        // 拖拽中：实时显示选区
         if let (Some(start), Some(current)) = (self.selector.start_pos, self.selector.current_pos) {
             if self.selector.selecting {
                 let sel_rect = egui::Rect::from_two_pos(start, current);
@@ -473,6 +622,7 @@ impl PincerApp {
             }
         }
 
+        // 拖拽完成：显示已确认的选区
         if let Some(sel) = &self.selector.selection {
             if !self.selector.selecting {
                 let sel_rect = sel.to_egui_rect();
@@ -493,6 +643,7 @@ impl PincerApp {
                     Color32::WHITE,
                 );
 
+                // 选区中央提示确认操作
                 painter.text(
                     sel_rect.center(),
                     egui::Align2::CENTER_CENTER,
@@ -504,6 +655,10 @@ impl PincerApp {
         }
     }
 
+    /// 绘制选区外的半透明遮罩区域。
+    ///
+    /// 将屏幕分为选区上、下、左、右四个矩形区域，
+    /// 分别填充半透明黑色，形成"聚光灯"效果。
     fn draw_dimmed_areas(
         &self,
         painter: &egui::Painter,
@@ -511,6 +666,7 @@ impl PincerApp {
         sel: egui::Rect,
         color: Color32,
     ) {
+        // 上方遮罩
         if sel.min.y > screen.min.y {
             painter.rect_filled(
                 egui::Rect::from_min_max(screen.min, egui::pos2(screen.max.x, sel.min.y)),
@@ -518,6 +674,7 @@ impl PincerApp {
                 color,
             );
         }
+        // 下方遮罩
         if sel.max.y < screen.max.y {
             painter.rect_filled(
                 egui::Rect::from_min_max(egui::pos2(screen.min.x, sel.max.y), screen.max),
@@ -525,6 +682,7 @@ impl PincerApp {
                 color,
             );
         }
+        // 左侧遮罩
         if sel.min.x > screen.min.x {
             painter.rect_filled(
                 egui::Rect::from_min_max(
@@ -535,6 +693,7 @@ impl PincerApp {
                 color,
             );
         }
+        // 右侧遮罩
         if sel.max.x < screen.max.x {
             painter.rect_filled(
                 egui::Rect::from_min_max(
@@ -547,7 +706,12 @@ impl PincerApp {
         }
     }
 
+    /// 渲染编辑视图（截图预览 + 工具栏 + 状态栏）。
+    ///
+    /// 布局：顶部工具栏 → 中央编辑面板 → 底部状态栏。
+    /// 自动计算缩放比例使截图适应可用空间。
     fn show_editing_view(&mut self, ctx: &egui::Context) {
+        // 自适应缩放：截图适应可用空间，但不超过 1.0（原始大小）
         if let Some(img) = &self.screenshot {
             let img_w = img.width() as f32;
             let img_h = img.height() as f32;
@@ -563,6 +727,7 @@ impl PincerApp {
             self.scale = scale_x.min(scale_y).min(1.0);
         }
 
+        // 顶部工具栏：工具选择 + 属性控件
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
             Toolbar::show(
                 ui,
@@ -573,6 +738,7 @@ impl PincerApp {
             );
         });
 
+        // 底部状态栏：操作按钮 + 格式选择 + 状态消息
         egui::TopBottomPanel::bottom("status_bar").show(ctx, |ui| {
             ui.horizontal(|ui| {
                 if ui.button("保存").clicked() {
@@ -619,6 +785,7 @@ impl PincerApp {
                     self.cancel();
                 }
 
+                // 右侧显示状态消息
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if !self.status_message.is_empty() {
                         ui.colored_label(Color32::LIGHT_GREEN, &self.status_message);
@@ -627,7 +794,9 @@ impl PincerApp {
             });
         });
 
+        // 中央编辑面板
         egui::CentralPanel::default().show(ctx, |ui| {
+            // 文字工具输入框
             if self.editor_state.current_tool == DrawTool::Text {
                 ui.horizontal(|ui| {
                     ui.label("文字:");
@@ -647,6 +816,10 @@ impl PincerApp {
         self.handle_editor_shortcuts(ctx);
     }
 
+    /// 处理空闲视图的全局快捷键。
+    ///
+    /// - `Ctrl+Shift+A` → 区域截图
+    /// - `Ctrl+Shift+F` → 全屏截图
     fn handle_global_shortcuts(&mut self, ctx: &egui::Context) {
         ctx.input(|i| {
             for event in &i.events {
@@ -674,6 +847,13 @@ impl PincerApp {
         });
     }
 
+    /// 处理编辑视图的快捷键。
+    ///
+    /// - `Esc` → 取消
+    /// - `Ctrl+S` → 保存
+    /// - `Ctrl+Z` → 撤销
+    /// - `Ctrl+Shift+Z` / `Ctrl+Y` → 重做
+    /// - `Ctrl+C` → 复制到剪贴板
     fn handle_editor_shortcuts(&mut self, ctx: &egui::Context) {
         ctx.input(|i| {
             if i.key_pressed(egui::Key::Escape) {
