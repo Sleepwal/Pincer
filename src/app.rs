@@ -200,7 +200,7 @@ impl PincerApp {
     fn rgba_image_to_colorimage(img: &RgbaImage) -> egui::ColorImage {
         let (w, h) = img.dimensions();
         let pixels = img.as_raw();
-        let mut rgba = Vec::with_capacity(pixels.len() / 4);
+        let mut rgba = Vec::with_capacity(pixels.chunks(4).count());
         for chunk in pixels.chunks(4) {
             rgba.push(egui::Color32::from_rgba_unmultiplied(
                 chunk[0],
