@@ -3,6 +3,7 @@ mod capture;
 mod editor;
 mod selection;
 mod save;
+mod tray;
 mod ui;
 
 fn main() -> eframe::Result<()> {

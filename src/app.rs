@@ -2,6 +2,7 @@ use crate::capture::ScreenCapture;
 use crate::editor::{DrawTool, EditorState};
 use crate::save::{ExportFormat, ImageExporter};
 use crate::selection::{RectSelector, SelectionRect};
+use crate::tray::{TrayAction, TrayManager};
 use crate::ui::{EditorPanel, Toolbar};
 use egui::{Color32, FontData, FontDefinitions, FontFamily};
 use image::RgbaImage;
@@ -34,11 +35,24 @@ pub struct PincerApp {
     status_message: String,
     export_format: ExportFormat,
     jpeg_quality: u8,
+    ctx: Option<egui::Context>,
+    tray_manager: Option<TrayManager>,
 }
 
 impl PincerApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         Self::setup_custom_fonts(&cc.egui_ctx);
+
+        let tray_manager = match TrayManager::new(&cc.egui_ctx) {
+            Ok(tm) => {
+                log::info!("Tray icon created successfully");
+                Some(tm)
+            }
+            Err(e) => {
+                log::warn!("Failed to create tray icon: {e}");
+                None
+            }
+        };
 
         PincerApp {
             state: AppState::Idle,
@@ -53,6 +67,8 @@ impl PincerApp {
             status_message: String::new(),
             export_format: ExportFormat::Png,
             jpeg_quality: 90,
+            ctx: None,
+            tray_manager,
         }
     }
 
@@ -235,6 +251,45 @@ impl PincerApp {
 
 impl eframe::App for PincerApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.ctx = Some(ctx.clone());
+
+        let close_requested = ctx.input(|i| i.viewport().close_requested());
+        if close_requested {
+            if self.tray_manager.is_some() && !self.tray_manager.as_ref().unwrap().should_exit() {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                self.tray_manager.as_mut().unwrap().set_minimized(true);
+                return;
+            }
+        }
+
+        if let Some(tray_manager) = &mut self.tray_manager {
+            let action = tray_manager.poll_events();
+            match action {
+                TrayAction::ShowWindow => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    tray_manager.set_minimized(false);
+                }
+                TrayAction::RegionCapture => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    tray_manager.set_minimized(false);
+                    self.pending_action = PendingAction::StartCapture;
+                }
+                TrayAction::FullScreenCapture => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    tray_manager.set_minimized(false);
+                    self.pending_action = PendingAction::CaptureFullScreen;
+                }
+                TrayAction::Exit => {
+                    if let Some(tm) = &mut self.tray_manager {
+                        tm.request_exit();
+                    }
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+                TrayAction::None => {}
+            }
+        }
+
         let action = self.pending_action.clone();
         if action != PendingAction::None {
             self.pending_action = PendingAction::None;
