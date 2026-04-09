@@ -1,9 +1,12 @@
 use egui::Context;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use tray_icon::{
     TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
 };
+
+static HANDLERS_REGISTERED: AtomicBool = AtomicBool::new(false);
 
 const MENU_ID_SHOW: &str = "show_window";
 const MENU_ID_REGION_CAPTURE: &str = "region_capture";
@@ -28,6 +31,10 @@ pub struct TrayManager {
 
 impl TrayManager {
     pub fn new(ctx: &Context) -> Result<Self, String> {
+        if HANDLERS_REGISTERED.swap(true, Ordering::SeqCst) {
+            return Err("TrayManager already initialized: event handlers can only be registered once".to_string());
+        }
+
         let icon = Self::create_icon()?;
 
         let menu = Menu::new();
