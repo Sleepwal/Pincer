@@ -375,11 +375,13 @@ impl eframe::App for PincerApp {
         // 处理窗口关闭请求：最小化到托盘而非退出
         let close_requested = ctx.input(|i| i.viewport().close_requested());
         if close_requested {
-            if self.tray_manager.is_some() && !self.tray_manager.as_ref().unwrap().should_exit() {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-                self.tray_manager.as_mut().unwrap().set_minimized(true);
-                return;
+            if let Some(tray_manager) = &mut self.tray_manager {
+                if !tray_manager.should_exit() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                    tray_manager.set_minimized(true);
+                    return;
+                }
             }
         }
 
