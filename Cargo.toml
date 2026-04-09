@@ -2,6 +2,12 @@
 name = "Pincer"
 version = "0.1.0"
 edition = "2024"
+license = "GPL-3.0-or-later"
+authors = ["Pincer Contributors"]
+description = "A Windows screenshot tool built with Rust and egui"
+repository = "https://github.com/yourusername/pincer"
+keywords = ["screenshot", "windows", "egui", "gui"]
+categories = ["graphics", "multimedia::images", "gui"]
 
 [dependencies]
 eframe = "0.31"
