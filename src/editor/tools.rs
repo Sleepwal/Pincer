@@ -90,6 +90,8 @@ impl DrawLayer {
     }
 }
 
+const MAX_UNDO_STEPS: usize = 50;
+
 #[derive(Clone, Debug)]
 pub struct EditorState {
     pub current_tool: DrawTool,
@@ -184,7 +186,7 @@ impl EditorState {
 
     fn save_undo(&mut self) {
         self.undo_stack.push(self.layers.clone());
-        if self.undo_stack.len() > 50 {
+        if self.undo_stack.len() > MAX_UNDO_STEPS {
             self.undo_stack.remove(0);
         }
     }

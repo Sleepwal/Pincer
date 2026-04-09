@@ -4,6 +4,14 @@ use std::sync::Arc;
 pub struct ScreenCapture;
 
 impl ScreenCapture {
+    fn get_monitor_coords(monitor: &xcap::Monitor) -> Result<(i32, i32, u32, u32), String> {
+        let x = monitor.x().map_err(|e| format!("Failed to get monitor x: {e}"))?;
+        let y = monitor.y().map_err(|e| format!("Failed to get monitor y: {e}"))?;
+        let w = monitor.width().map_err(|e| format!("Failed to get monitor width: {e}"))?;
+        let h = monitor.height().map_err(|e| format!("Failed to get monitor height: {e}"))?;
+        Ok((x, y, w, h))
+    }
+
     pub fn capture_primary() -> Result<Arc<RgbaImage>, String> {
         let monitor = xcap::Monitor::from_point(0, 0)
             .map_err(|e| format!("Failed to get primary monitor: {e}"))?;
@@ -16,10 +24,7 @@ impl ScreenCapture {
 
         let mut results = Vec::new();
         for monitor in monitors {
-            let x = monitor.x().map_err(|e| format!("Failed to get monitor x: {e}"))?;
-            let y = monitor.y().map_err(|e| format!("Failed to get monitor y: {e}"))?;
-            let w = monitor.width().map_err(|e| format!("Failed to get monitor width: {e}"))?;
-            let h = monitor.height().map_err(|e| format!("Failed to get monitor height: {e}"))?;
+            let (x, y, w, h) = Self::get_monitor_coords(&monitor)?;
 
             let img = Self::capture_monitor(&monitor)?;
             results.push((img, (x, y), (w, h)));
@@ -37,8 +42,7 @@ impl ScreenCapture {
             .map_err(|e| format!("Failed to get monitor at ({x},{y}): {e}"))?;
 
         let full_image = Self::capture_monitor(&monitor)?;
-        let mon_x = monitor.x().map_err(|e| format!("Failed to get monitor x: {e}"))?;
-        let mon_y = monitor.y().map_err(|e| format!("Failed to get monitor y: {e}"))?;
+        let (mon_x, mon_y, _, _) = Self::get_monitor_coords(&monitor)?;
 
         let local_x = (x - mon_x).max(0) as u32;
         let local_y = (y - mon_y).max(0) as u32;
