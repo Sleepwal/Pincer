@@ -5,22 +5,22 @@ pub struct ScreenCapture;
 
 impl ScreenCapture {
     fn get_monitor_coords(monitor: &xcap::Monitor) -> Result<(i32, i32, u32, u32), String> {
-        let x = monitor.x().map_err(|e| format!("Failed to get monitor x: {e}"))?;
-        let y = monitor.y().map_err(|e| format!("Failed to get monitor y: {e}"))?;
-        let w = monitor.width().map_err(|e| format!("Failed to get monitor width: {e}"))?;
-        let h = monitor.height().map_err(|e| format!("Failed to get monitor height: {e}"))?;
+        let x = monitor.x().map_err(|e| format!("获取显示器坐标失败: {e}"))?;
+        let y = monitor.y().map_err(|e| format!("获取显示器坐标失败: {e}"))?;
+        let w = monitor.width().map_err(|e| format!("获取显示器尺寸失败: {e}"))?;
+        let h = monitor.height().map_err(|e| format!("获取显示器尺寸失败: {e}"))?;
         Ok((x, y, w, h))
     }
 
     pub fn capture_primary() -> Result<Arc<RgbaImage>, String> {
         let monitor = xcap::Monitor::from_point(0, 0)
-            .map_err(|e| format!("Failed to get primary monitor: {e}"))?;
+            .map_err(|e| format!("获取主显示器失败: {e}"))?;
         Self::capture_monitor(&monitor)
     }
 
     pub fn capture_all() -> Result<Vec<(Arc<RgbaImage>, (i32, i32), (u32, u32))>, String> {
         let monitors = xcap::Monitor::all()
-            .map_err(|e| format!("Failed to enumerate monitors: {e}"))?;
+            .map_err(|e| format!("枚举显示器失败: {e}"))?;
 
         let mut results = Vec::new();
         for monitor in monitors {
@@ -39,7 +39,7 @@ impl ScreenCapture {
         height: u32,
     ) -> Result<Arc<RgbaImage>, String> {
         let monitor = xcap::Monitor::from_point(x, y)
-            .map_err(|e| format!("Failed to get monitor at ({x},{y}): {e}"))?;
+            .map_err(|e| format!("获取坐标({x},{y})处显示器失败: {e}"))?;
 
         let full_image = Self::capture_monitor(&monitor)?;
         let (mon_x, mon_y, _, _) = Self::get_monitor_coords(&monitor)?;
@@ -51,7 +51,7 @@ impl ScreenCapture {
         let crop_h = height.min(full_image.height().saturating_sub(local_y));
 
         if crop_w == 0 || crop_h == 0 {
-            return Err("Region has zero size after clamping".to_string());
+            return Err("裁剪区域大小为零".to_string());
         }
 
         let cropped = image::DynamicImage::ImageRgba8((*full_image).clone())
@@ -63,7 +63,7 @@ impl ScreenCapture {
     fn capture_monitor(monitor: &xcap::Monitor) -> Result<Arc<RgbaImage>, String> {
         let image = monitor
             .capture_image()
-            .map_err(|e| format!("Failed to capture monitor: {e}"))?;
+            .map_err(|e| format!("截取显示器失败: {e}"))?;
         Ok(Arc::new(image))
     }
 }

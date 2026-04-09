@@ -115,13 +115,14 @@ impl PincerApp {
     fn rgba_image_to_colorimage(img: &RgbaImage) -> egui::ColorImage {
         let (w, h) = img.dimensions();
         let pixels = img.as_raw();
-        let mut rgba = Vec::with_capacity(pixels.len());
+        let mut rgba = Vec::with_capacity(pixels.len() / 4);
         for chunk in pixels.chunks(4) {
-            let r = chunk[0];
-            let g = chunk[1];
-            let b = chunk[2];
-            let a = chunk[3].max(255);
-            rgba.push(egui::Color32::from_rgba_unmultiplied(r, g, b, a));
+            rgba.push(egui::Color32::from_rgba_unmultiplied(
+                chunk[0],
+                chunk[1],
+                chunk[2],
+                255,
+            ));
         }
         egui::ColorImage {
             size: [w as usize, h as usize],
@@ -264,29 +265,29 @@ impl eframe::App for PincerApp {
         }
 
         if let Some(tray_manager) = &mut self.tray_manager {
-            let action = tray_manager.poll_events();
-            match action {
-                TrayAction::ShowWindow => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    tray_manager.set_minimized(false);
-                }
-                TrayAction::RegionCapture => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    tray_manager.set_minimized(false);
-                    self.pending_action = PendingAction::StartCapture;
-                }
-                TrayAction::FullScreenCapture => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    tray_manager.set_minimized(false);
-                    self.pending_action = PendingAction::CaptureFullScreen;
-                }
-                TrayAction::Exit => {
-                    if let Some(tm) = &mut self.tray_manager {
-                        tm.request_exit();
+            let actions = tray_manager.poll_events();
+            for action in actions {
+                match action {
+                    TrayAction::ShowWindow => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                        tray_manager.set_minimized(false);
                     }
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    TrayAction::RegionCapture => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                        tray_manager.set_minimized(false);
+                        self.pending_action = PendingAction::StartCapture;
+                    }
+                    TrayAction::FullScreenCapture => {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                        tray_manager.set_minimized(false);
+                        self.pending_action = PendingAction::CaptureFullScreen;
+                    }
+                    TrayAction::Exit => {
+                        tray_manager.request_exit();
+                        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                    TrayAction::None => {}
                 }
-                TrayAction::None => {}
             }
         }
 

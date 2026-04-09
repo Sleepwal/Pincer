@@ -98,7 +98,7 @@ impl EditorPanel {
                 chunk[0],
                 chunk[1],
                 chunk[2],
-                chunk[3].min(255),
+                255,
             ));
         }
         egui::ColorImage {

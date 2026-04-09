@@ -1,4 +1,5 @@
 use egui::Context;
+use std::sync::mpsc;
 use tray_icon::{
     TrayIcon, TrayIconBuilder, TrayIconEvent,
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
@@ -22,6 +23,7 @@ pub struct TrayManager {
     _tray_icon: TrayIcon,
     minimized_to_tray: bool,
     force_exit: bool,
+    event_receiver: mpsc::Receiver<TrayAction>,
 }
 
 impl TrayManager {
@@ -45,13 +47,34 @@ impl TrayManager {
         menu.append(&exit)
             .map_err(|e| format!("Failed to append menu item: {e}"))?;
 
+        let (tx, rx) = mpsc::channel();
+
         let ctx_clone = ctx.clone();
-        TrayIconEvent::set_event_handler(Some(move |_| {
+        let tx_clone = tx.clone();
+        TrayIconEvent::set_event_handler(Some(move |event| {
+            if let TrayIconEvent::Click { button, .. }
+            | TrayIconEvent::DoubleClick { button, .. } = event
+            {
+                if button == tray_icon::MouseButton::Left {
+                    let _ = tx_clone.send(TrayAction::ShowWindow);
+                }
+            }
             ctx_clone.request_repaint();
         }));
 
         let ctx_clone = ctx.clone();
-        MenuEvent::set_event_handler(Some(move |_| {
+        let tx_clone = tx.clone();
+        MenuEvent::set_event_handler(Some(move |event: tray_icon::menu::MenuEvent| {
+            let action = match event.id().as_ref() {
+                MENU_ID_SHOW => TrayAction::ShowWindow,
+                MENU_ID_REGION_CAPTURE => TrayAction::RegionCapture,
+                MENU_ID_FULL_CAPTURE => TrayAction::FullScreenCapture,
+                MENU_ID_EXIT => TrayAction::Exit,
+                _ => TrayAction::None,
+            };
+            if action != TrayAction::None {
+                let _ = tx_clone.send(action);
+            }
             ctx_clone.request_repaint();
         }));
 
@@ -66,6 +89,7 @@ impl TrayManager {
             _tray_icon: tray_icon,
             minimized_to_tray: false,
             force_exit: false,
+            event_receiver: rx,
         })
     }
 
@@ -98,31 +122,14 @@ impl TrayManager {
             .map_err(|e| format!("Failed to create icon: {e}"))
     }
 
-    pub fn poll_events(&mut self) -> TrayAction {
-        if let Ok(event) = MenuEvent::receiver().try_recv() {
-            let id = event.id().as_ref();
-            return match id {
-                MENU_ID_SHOW => TrayAction::ShowWindow,
-                MENU_ID_REGION_CAPTURE => TrayAction::RegionCapture,
-                MENU_ID_FULL_CAPTURE => TrayAction::FullScreenCapture,
-                MENU_ID_EXIT => TrayAction::Exit,
-                _ => TrayAction::None,
-            };
-        }
-
-        if let Ok(event) = TrayIconEvent::receiver().try_recv() {
-            match event {
-                TrayIconEvent::Click { button, .. }
-                | TrayIconEvent::DoubleClick { button, .. } => {
-                    if button == tray_icon::MouseButton::Left {
-                        return TrayAction::ShowWindow;
-                    }
-                }
-                _ => {}
+    pub fn poll_events(&mut self) -> Vec<TrayAction> {
+        let mut actions = Vec::new();
+        while let Ok(action) = self.event_receiver.try_recv() {
+            if action != TrayAction::None {
+                actions.push(action);
             }
         }
-
-        TrayAction::None
+        actions
     }
 
     pub fn set_minimized(&mut self, minimized: bool) {
